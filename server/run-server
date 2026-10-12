@@ -1,0 +1,18 @@
+#!/bin/sh
+# Launcher for our HTTP server (assignment §6.4).
+#
+# The kernel's TCP has no listening socket on our port, so it would answer
+# every incoming SYN with a RST. Drop RSTs leaving from our server port
+# (taken from -p, default 8080) so that only our own TCP replies.
+port=8080
+prev=
+for arg in "$@"; do
+    if [ "$prev" = "-p" ]; then
+        port="$arg"
+    fi
+    prev="$arg"
+done
+RULE="OUTPUT -p tcp --sport $port --tcp-flags RST RST -j DROP"
+iptables -C $RULE 2>/dev/null || iptables -I $RULE 2>/dev/null
+
+exec "$(dirname "$0")/../bin/http_server" "$@"

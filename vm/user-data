@@ -1,0 +1,16 @@
+#cloud-config
+# First-boot setup of the base VM, read by cloud-init inside Ubuntu.
+# Login: user "ubuntu", password "col334".
+password: col334
+chpasswd: { expire: false }
+ssh_pwauth: true
+hostname: col334-base
+package_update: true
+packages:
+  - build-essential   # g++ 11 and make
+  - iptables          # used by our launchers (drop kernel RSTs)
+  - tcpdump           # report R6
+  - traceroute        # report R2
+  - curl
+  - wget
+  - python3
