@@ -1,0 +1,685 @@
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%                              Document Settings                               %
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\documentclass[a4paper,11pt]{report}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%                                   Margins                                    %
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\addtolength{\oddsidemargin}{-1.cm}
+\addtolength{\textwidth}{2cm}
+\addtolength{\topmargin}{-2cm}
+\addtolength{\textheight}{3.5cm}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%                                   Packages                                   %
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[pdftex]{graphicx}   % screenshots
+\usepackage{float}              % [H] placement
+\usepackage{array}              % table column types
+\usepackage{booktabs}           % clean tables
+\usepackage{tabularx}           % tables that fit the text width
+\usepackage{amsmath}
+\usepackage{listings}           % commands and log lines
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage[explicit]{titlesec}
+\usepackage{times}              % Times font
+\usepackage[hidelinks]{hyperref}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%                                   Commands                                   %
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\renewcommand\thesection{\arabic{section}}
+\titleformat{\section}{\normalfont\fontsize{16}{15}\bfseries\uppercase}{\thesection}{1em}{\underline{#1}}
+\titleformat{\subsection}{\normalfont\fontsize{13}{15}\bfseries}{\thesubsection}{1em}{#1}
+\titleformat{\subsubsection}{\normalfont\fontsize{11}{15}\bfseries\itshape}{\thesubsubsection}{1em}{#1}
+
+\graphicspath{{figures/}}
+\setlist{itemsep=2pt, topsep=4pt}
+\setlength{\emergencystretch}{3em}  % avoid lines running into the margin
+
+\lstset{basicstyle=\ttfamily\footnotesize, columns=fullflexible, breaklines=true,
+        frame=single, xleftmargin=2pt, xrightmargin=2pt}
+
+% A screenshot: \shot[width]{file}{caption}{label}
+\newcommand{\shot}[4][\textwidth]{%
+  \begin{figure}[H]\centering
+    \includegraphics[width=#1]{#2}
+    \caption{#3}\label{#4}
+  \end{figure}}
+
+% A screenshot that may not be taken yet: shows a box until figures/<file> exists.
+% \shotorpending[width]{file}{caption}{label}{what to take}
+\newcommand{\shotorpending}[5][\textwidth]{%
+  \IfFileExists{figures/#2}{\shot[#1]{#2}{#3}{#4}}{%
+  \begin{figure}[H]\centering
+    \fbox{\parbox{0.8\textwidth}{\centering\vspace{0.8cm}\textbf{Screenshot pending:} \texttt{\detokenize{figures/#2}}\\[4pt] #5\vspace{0.8cm}}}
+    \caption{#3}\label{#4}
+  \end{figure}}}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%                                   Document                                   %
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\begin{document}
+
+\input{title_page.tex}
+
+\pagebreak
+\tableofcontents
+\pagebreak
+
+\setcounter{page}{1}
+
+%==============================================================================
+\section{Introduction}
+%==============================================================================
+In this assignment we built a small network of four Linux virtual machines (client, r1,
+r2 and server) and configured all addresses and routes by hand (Part A). On top of it we
+wrote our own TCP over raw IPv4 sockets, where we build and parse every IPv4 and TCP header
+ourselves (Part B). We then used this TCP for an HTTP client that downloads from normal web
+servers (Part C) and an HTTP server that normal clients like curl and wget can use (Part D).
+Finally our client and our server talk to each other across the network (Part E).
+
+Everything is written in C++17 using only the standard library and POSIX system calls,
+and builds with g++ 11 on Ubuntu 22.04. The Part A scripts are bash scripts that use only
+\texttt{ip} and \texttt{sysctl}. All screenshots in this report were taken on our four VMs.
+
+\subsection{Source layout and how to run}
+\begin{table}[H]\centering\small
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+File & Purpose \\
+\midrule
+\texttt{netcfg/*.sh} & Part A configuration, one script per machine \\
+\texttt{client/run-client}, \texttt{server/run-server} & launchers (iptables rule, then \texttt{exec}) \\
+\texttt{src/checksum.*} & Internet checksum and TCP pseudo-header \\
+\texttt{src/packet.*} & building and parsing IPv4/TCP packets, packet log \\
+\texttt{src/raw\_socket.*} & raw socket with \texttt{IP\_HDRINCL} \\
+\texttt{src/tcp.*} & our TCP (connection setup, reliability, congestion control) \\
+\texttt{src/http\_client.cpp} & Part C \\
+\texttt{src/http\_server.cpp} & Part D \\
+\texttt{Makefile} & builds \texttt{bin/http\_client} and \texttt{bin/http\_server} \\
+\bottomrule
+\end{tabularx}
+\caption{Files in the submission.}
+\end{table}
+
+\begin{lstlisting}
+make
+sudo ./client/run-client URL [-o OUTFILE] [--log LOGFILE]
+sudo ./server/run-server [-p PORT] [-d DOCROOT] [--log LOGFILE]
+\end{lstlisting}
+Both programs need root because they open raw sockets.
+
+%==============================================================================
+\section{Test Setup (R1)}
+%==============================================================================
+\subsection{Virtual machines and internal networks}
+We used four Ubuntu 22.04 VMs on KVM/libvirt. VirtualBox was installed on our machine, but
+its kernel module (version 7.0) does not build for the host's kernel, so no VirtualBox VM
+could start. The assignment allows any hypervisor that supports isolated internal networks,
+and libvirt provides these.
+
+Each of LAN A, LAN B, LAN C and Link D is a separate libvirt network (\texttt{lanA},
+\texttt{lanB}, \texttt{lanC}, \texttt{linkD}). Their definitions have no \texttt{<forward>}
+element, so there is no route out of them, and no \texttt{<ip>} element, so the host gets no
+address on them and there is no DHCP server. A NAT network was attached only while installing
+packages and was removed before any of the tests; libvirt's \texttt{default} NAT network still
+exists on the host (Figure~\ref{fig:netxml}), but no VM is attached to it
+(Figure~\ref{fig:adapters}). The network cards are emulated Intel e1000
+cards; Section~\ref{sec:problems} explains why we did not use virtio.
+
+\begin{table}[H]\centering
+\begin{tabular}{llll}
+\toprule
+VM & Interface & Network & MAC address \\
+\midrule
+client & enp1s0 & lanA (LAN A) & 52:54:00:7e:d0:e8 \\
+       & enp2s0 & linkD (Link D) & 52:54:00:19:3c:ca \\
+r1     & enp1s0 & lanA (LAN A) & 52:54:00:db:f7:64 \\
+       & enp2s0 & lanB (LAN B) & 52:54:00:30:07:e9 \\
+r2     & enp1s0 & lanB (LAN B) & 52:54:00:7f:6d:36 \\
+       & enp2s0 & lanC (LAN C) & 52:54:00:48:49:9c \\
+       & enp3s0 & linkD (Link D) & 52:54:00:ce:39:20 \\
+server & enp1s0 & lanC (LAN C) & 52:54:00:e5:bf:e6 \\
+\bottomrule
+\end{tabular}
+\caption{Network cards of the four VMs. Interface names were matched to networks by MAC address.}
+\label{tab:nics}
+\end{table}
+
+\shotorpending{r1_adapters.png}{Network adapters of the four VMs, from \texttt{virsh domiflist} (R1).}{fig:adapters}{\texttt{for vm in client r1 r2 server; do echo "== col334-\$vm"; virsh -c qemu:///system domiflist col334-\$vm; done}}
+\shotorpending{r1_netxml.png}{Definition of one internal network: no forwarding, no host address, no DHCP (R1).}{fig:netxml}{\texttt{virsh -c qemu:///system net-dumpxml lanA; virsh -c qemu:///system net-list}}
+
+\subsection{Addresses and routes on each machine}
+Figures~\ref{fig:r1client} to~\ref{fig:r1server} show the output of \texttt{ip -br addr} and
+\texttt{ip route} after running our scripts. Each machine has exactly the addresses of
+Table~1 of the assignment. Routes marked \texttt{proto kernel} are added by Linux when an
+address is assigned; the others are the static routes from our scripts
+(Section~\ref{sec:routing}).
+
+\shot[0.85\textwidth]{r1_client_ip.png}{\texttt{ip -br addr} and \texttt{ip route} on the client (R1).}{fig:r1client}
+\shot[0.6\textwidth]{r1_r1_ip.png}{\texttt{ip -br addr} and \texttt{ip route} on r1 (R1).}{fig:r1r1}
+\shot[0.6\textwidth]{r1_r2_ip.png}{\texttt{ip -br addr} and \texttt{ip route} on r2 (R1).}{fig:r1r2}
+\shot[0.85\textwidth]{r1_server_ip.png}{\texttt{ip -br addr} and \texttt{ip route} on the server (R1).}{fig:r1server}
+
+%==============================================================================
+\section{Part A: Static Routing}
+%==============================================================================
+\subsection{Routing design}\label{sec:routing}
+Each script turns on its interfaces, assigns the addresses, adds the static routes and sets
+the needed \texttt{sysctl} values. Routes are added after the interfaces are up, because
+Linux only accepts a gateway that is on a connected subnet. Table~\ref{tab:routes} lists what
+each script adds.
+
+\begin{table}[H]\centering
+\begin{tabular}{llll}
+\toprule
+Machine & \texttt{ip\_forward} & Static routes & rp\_filter changes \\
+\midrule
+client & 0 & 10.10.2.0/24 via 10.10.1.1 & IF\_D set to 2 \\
+       &   & 10.10.3.0/24 via 10.10.1.1 & \\
+r1     & 1 & default via 10.10.2.2 & none \\
+r2     & 1 & 10.10.1.10/32 via 10.10.4.2 & IF\_B set to 2 \\
+       &   & 10.10.1.0/24 via 10.10.2.1 & \\
+server & 0 & default via 10.10.3.1 & none \\
+\bottomrule
+\end{tabular}
+\caption{What each configuration script adds.}
+\label{tab:routes}
+\end{table}
+
+The most important part is r2. Packets from the server to the client must go over Link D
+(A3), but r2 still needs to reach r1's address 10.10.1.1, which is also on LAN A. If r2
+sent all of 10.10.1.0/24 over Link D, packets for 10.10.1.1 would reach the client, which
+is a host and drops them (A4), so A1 would fail. We solve this with two routes and longest
+prefix match: the /32 route sends only 10.10.1.10 over Link D, and the /24 route sends the
+rest of LAN A to r1. Table~\ref{tab:areqs} shows how each requirement is met.
+
+\begin{table}[H]\centering
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+Req. & How it is met \\
+\midrule
+A1 & Every machine has a connected or static route to LANs A, B and C, and every router on the way has a route back. Client and r2 share Link D. \\
+A2 & The client's routes to LANs B and C point to r1, never to Link D. \\
+A3 & The server's default route points to r2, and r2's /32 route sends packets for 10.10.1.10 over Link D. \\
+A4 & \texttt{net.ipv4.ip\_forward} is 1 on r1 and r2, and 0 on the client and server. \\
+A5 & r1 has only its two connected routes and one default route via r2. \\
+A6 & r2 has no default route (Figure~\ref{fig:r1r2}). \\
+A7 & Loose mode only on the client's Link D and r2's LAN B interfaces; r1 and the server stay strict (Section~\ref{sec:rp}). \\
+A8 & Only static \texttt{ip} and \texttt{sysctl} commands; no DHCP, no routing daemons. \\
+\bottomrule
+\end{tabularx}
+\caption{How the configuration meets requirements A1 to A8.}
+\label{tab:areqs}
+\end{table}
+
+\begin{lstlisting}[caption={Core of \texttt{netcfg/r2.sh} (argument checks and comments removed).}]
+sysctl -w net.ipv4.ip_forward=1
+ip addr add 10.10.2.2/24 dev "$IF_B";  ip link set "$IF_B" up
+ip addr add 10.10.3.1/24 dev "$IF_C";  ip link set "$IF_C" up
+ip addr add 10.10.4.1/30 dev "$IF_D";  ip link set "$IF_D" up
+ip route add 10.10.1.10/32 via 10.10.4.2 dev "$IF_D"
+ip route add 10.10.1.0/24 via 10.10.2.1 dev "$IF_B"
+sysctl -w net.ipv4.conf."$IF_B".rp_filter=2
+\end{lstlisting}
+
+\subsection{Traceroute in both directions (R2)}
+\texttt{traceroute} sends probes with TTL 1, 2, 3 and so on. Each router that drops a probe
+because its TTL reached 0 sends back an ICMP Time Exceeded message, and the destination
+answers with ICMP Port Unreachable. The address in each line is the source address of that
+ICMP message.
+
+\shot[0.6\textwidth]{r2_client_traceroute.png}{\texttt{traceroute -n} from the client to the server (R2).}{fig:trc}
+
+From the client to the server (Figure~\ref{fig:trc}):
+\begin{enumerate}
+\item \textbf{10.10.1.1 (r1).} The probe goes to r1 first because of the client's route to LAN C. r1 sends its reply back to the client through LAN A, so it uses its LAN A address.
+\item \textbf{10.10.4.1 (r2).} The probe entered r2 through LAN B (10.10.2.2), but r2 shows up with its Link D address. By default Linux uses the address of the interface the ICMP message is sent out of, not the one the probe came in on (\texttt{icmp\_errors\_use\_inbound\_ifaddr} = 0 \cite{ipsysctl}). r2's route to the client is the /32 route over Link D, so the reply leaves through Link D with source 10.10.4.1.
+\item \textbf{10.10.3.10 (server).} The destination itself answers.
+\end{enumerate}
+
+\shot[0.6\textwidth]{r2_server_traceroute.png}{\texttt{traceroute -n} from the server to the client (R2).}{fig:trs}
+
+From the server to the client (Figure~\ref{fig:trs}):
+\begin{enumerate}
+\item \textbf{10.10.3.1 (r2).} The server's default route points to r2, which replies through LAN C.
+\item \textbf{10.10.1.10 (client).} r2 forwards the probe over Link D straight to the client, so there are only two hops.
+\end{enumerate}
+
+The two directions differ because each direction is decided by the routing tables of the
+machines that forward it. The forward path is chosen by the client and r1 (through r1), and
+the return path by the server and r2 (over Link D). The ping in Figure~\ref{fig:ping} shows
+the same thing: replies from the server arrive with TTL 63, so they crossed only one router
+(Linux starts at 64), while the requests crossed two.
+
+\shot[0.75\textwidth]{r2_ping.png}{Ping from the client: TTL 63 from the server (one router on the way back) and TTL 64 from r2's Link D address.}{fig:ping}
+
+\subsection{Reverse path filtering (R3)}\label{sec:rp}
+With reverse path filtering, Linux checks every arriving packet: if it would send a reply to
+the packet's source through a different interface than the one the packet came in on, the
+packet may be spoofed. In strict mode (1) such packets are dropped. In loose mode (2) a packet
+is only dropped if its source is not reachable at all. The value used for an interface is
+the maximum of \texttt{conf.all.rp\_filter} and the interface's own value \cite{ipsysctl}, so
+with \texttt{all} = 1 we can make a single interface loose by setting it to 2.
+
+Because the two directions use different paths, two interfaces receive valid packets on the
+``wrong'' interface:
+\begin{table}[H]\centering\small
+\begin{tabularx}{\textwidth}{lllcX}
+\toprule
+Machine & Interface & Network & Value & Reason \\
+\midrule
+client & enp1s0 & LAN A & 1 & only traffic from LAN A arrives here \\
+client & enp2s0 & Link D & \textbf{2} & replies from LANs B and C arrive here, but the client's route to them is through LAN A \\
+r1 & both & LAN A, B & 1 & must stay strict (A7); every packet arrives on the interface of its return route \\
+r2 & enp1s0 & LAN B & \textbf{2} & the client's packets arrive here through r1, but r2's route to the client is over Link D \\
+r2 & enp2s0, enp3s0 & LAN C, Link D & 1 & no conflict \\
+server & enp1s0 & LAN C & 1 & must stay strict (A7); it has only one interface \\
+\bottomrule
+\end{tabularx}
+\caption{rp\_filter value on each interface (\texttt{all} = 1 on every machine).}
+\label{tab:rp}
+\end{table}
+
+We chose loose mode instead of turning the check off (0), so these interfaces still drop
+packets whose source cannot be reached at all. We checked in our test setup that both loose
+settings are needed: setting either of them back to 1 makes every ping from the client to
+the server fail. Figures~\ref{fig:rpc} to~\ref{fig:rps} show the values on each machine; the
+first line of each is the machine's host name.
+
+\shotorpending[0.6\textwidth]{r3_client.png}{rp\_filter values on the client (R3).}{fig:rpc}{client: \texttt{clear; hostname; sysctl -a 2>/dev/null | grep '\textbackslash.rp\_filter'}}
+\shotorpending[0.6\textwidth]{r3_r1.png}{rp\_filter values on r1 (R3).}{fig:rpr1}{r1: same command}
+\shotorpending[0.6\textwidth]{r3_r2.png}{rp\_filter values on r2 (R3).}{fig:rpr2}{r2: same command}
+\shotorpending[0.6\textwidth]{r3_server.png}{rp\_filter values on the server (R3).}{fig:rps}{server: same command}
+
+%==============================================================================
+\section{Part B: TCP over Raw Sockets}
+%==============================================================================
+Our TCP is one class, \texttt{TcpConnection}, and runs in a single thread. Every public call
+(\texttt{connect}, \texttt{accept}, \texttt{recv}, \texttt{close}) runs the same small loop:
+wait with \texttt{poll()} for a packet or for the retransmission timer, handle what arrived,
+and handle the timer if it expired.
+
+\subsection{Raw sockets and kernel RSTs}\label{sec:rst}
+We open \texttt{socket(AF\_INET, SOCK\_RAW, IPPROTO\_TCP)} and set \texttt{IP\_HDRINCL}, so
+we give the kernel complete IPv4 packets including our own IP header \cite{raw7}. The same
+socket receives a copy of every TCP packet arriving at the machine, and we keep only those of
+our connection. To pick the client's source address we connect a UDP socket to the server
+and read its local address. This sends nothing and only asks the routing table (on the client
+it gives 10.10.1.10).
+
+The kernel's own TCP does not know about our connections. When the server's SYN-ACK
+arrives at the client, the kernel finds no socket for that port and replies with a RST, which
+would close the connection. The same happens on the server for every SYN. So the launchers
+add an \texttt{iptables} rule that drops RST packets sent from our ports only: 61000 to 65535
+on the client and the \texttt{-p} port on the server. Running other programs is allowed only
+in the launchers, so this is the only place we do it.
+
+\subsection{Building and parsing packets}
+We fill every header field ourselves, writing multi-byte fields in network byte order:
+\begin{itemize}
+\item \textbf{IPv4} \cite{rfc791}\textbf{:} version 4, header length 20 bytes, total length, an identification
+counter that starts at a random non-zero value and skips 0 (T1), the Don't Fragment flag,
+TTL 64, protocol 6, source and destination address, and the header checksum.
+\item \textbf{TCP:} ports, sequence and acknowledgement numbers, header length, flags, window
+65535 (T11), and the checksum. SYN and SYN-ACK carry exactly one option, MSS = 1460, and no
+other segment has options (T3). We send at most min(1460, peer's MSS) bytes of data per segment.
+\end{itemize}
+Both checksums are the Internet checksum: the one's complement of the one's complement sum
+of 16-bit words \cite{rfc1071}. The TCP checksum also covers a pseudo-header with the
+source and destination addresses, the protocol and the TCP length \cite{rfc9293}.
+
+For every received packet we check the IP version, lengths and protocol, drop fragments, and
+verify both checksums (T4). A correct packet sums to 0xFFFF, so the computed checksum over
+it is 0. From the options we read the MSS and skip the others. We then process the packet
+only if its addresses and ports match our connection (T5). Every packet we send, and every
+received packet that passes these checks, is written to the packet log in the required
+format and flushed. For example:
+\begin{lstlisting}
+SEND 10.10.1.10:61194 > 10.10.3.10:8080 ttl=64 id=43716 seq=1513674160 ack=0 flags=0x02 win=65535 len=0 mss=1460
+\end{lstlisting}
+
+\subsection{Connection setup and teardown}
+\begin{itemize}
+\item The initial sequence number is random (T6). The client uses a random source port from 61000 to 65535 (T13).
+\item An unanswered SYN or SYN-ACK is sent again every 1 second, and we give up after 8 seconds (T7).
+\item A RST for our connection ends it immediately (T8). In the SYN-SENT state we only accept a RST that acknowledges our SYN, which is how ``connection refused'' looks.
+\item We acknowledge the peer's FIN. Our own FIN is sent once all our data has been acknowledged, retransmitted by the normal timer, and we wait at most 2 seconds for its ACK and for the peer's FIN (T9). There is no TIME-WAIT.
+\item The server replies from the address the SYN was sent to.
+\end{itemize}
+
+\subsection{Reliable data transfer}
+\textbf{Sending (T10).} We keep every queued byte and three offsets into the stream: the
+oldest unacknowledged byte, the next byte to send, and the highest byte sent. Internally we
+count bytes with 64-bit offsets starting at 0, so there is no wrap-around; only the 32-bit
+values on the wire wrap, and we convert with a signed 32-bit difference. The amount of
+unacknowledged data is never more than min(cwnd, peer's window). ACKs are cumulative.
+
+The retransmission timeout (RTO) follows RFC 6298 \cite{rfc6298}: we keep a smoothed RTT
+and its variance, RTO = SRTT + 4 $\times$ RTTVAR, limited to between 200 ms and 1 s. We
+measure only segments that were not retransmitted (Karn's rule). On a timeout we double the
+RTO (up to 1 s) and resend from the oldest unacknowledged byte. If nothing new is acknowledged
+for 10 seconds, we give up.
+
+\textbf{Receiving (T11, T12).} Data that starts exactly at the next expected byte goes to
+the application. Data further ahead but inside our 65535-byte window is kept in an
+out-of-order buffer (a map from stream offset to bytes), and is delivered as soon as the gap
+before it is filled. Old or duplicate data is ignored. We send a cumulative ACK for every
+data segment, including duplicate and out-of-order ones, so the sender gets the duplicate
+ACKs it needs to detect a loss.
+
+\subsection{Congestion control}\label{sec:cc}
+We implemented Reno \cite{rfc5681} with two standard additions:
+\begin{itemize}
+\item \textbf{Slow start:} start with 3 segments; every ACK adds one segment (the window doubles each RTT).
+\item \textbf{Congestion avoidance} (once cwnd $\geq$ ssthresh): add about one segment per RTT.
+\item \textbf{Fast retransmit and fast recovery:} after 3 duplicate ACKs, set ssthresh to half the data in flight, resend the missing segment at once, and continue with cwnd = ssthresh + 3 segments.
+\item \textbf{Timeout:} ssthresh = half the data in flight, cwnd = 1 segment, back to slow start.
+\item \textbf{NewReno partial ACKs} \cite{rfc6582}: if the ACK after a fast retransmit still does not cover all data sent before the loss, the next segment was lost too, and we resend it immediately instead of waiting for a timeout.
+\item \textbf{Limited Transmit} \cite{rfc3042}: on the first and second duplicate ACK we may send one new segment each, without increasing cwnd. Section~\ref{sec:loss} shows why we added this.
+\end{itemize}
+This scheme increases additively and decreases multiplicatively (AIMD). When two flows share
+a bottleneck, both grow by the same amount per RTT, but on a loss both halve, so the
+difference between them halves each time. Over time their shares become equal
+\cite{chiujain, kurose}. Section~\ref{sec:fair} measures this.
+
+%==============================================================================
+\section{Part C: HTTP Client (R4)}
+%==============================================================================
+\subsection{Design}
+\begin{itemize}
+\item \textbf{URL:} must start with \texttt{http://}. The host part ends at the first \texttt{/}, \texttt{?} or \texttt{\#}. The port defaults to 80 and must be 1 to 65535, the path defaults to \texttt{/}, and the query string is kept. A \texttt{\#fragment} is not sent. Host names are resolved with \texttt{getaddrinfo}.
+\item \textbf{Request:} exactly one \texttt{GET} with the path as written, \texttt{HTTP/1.1}, the \texttt{Host} header exactly as written in the URL, and \texttt{Connection: close}. We do not send \texttt{Accept-Encoding}, so the server does not compress the body.
+\item \textbf{Response:} the status line is printed to stderr. Header names are compared in lower case. The body length is taken from \texttt{Transfer-Encoding: chunked} (sizes in hex, chunk extensions and trailers ignored), otherwise from \texttt{Content-Length}, otherwise the body ends when the server closes the connection \cite{rfc9112}. Interim 1xx responses are skipped, and 204 and 304 have no body.
+\item \textbf{Output and exit code:} the body goes to the \texttt{-o} file or to stdout. Exit code 0 for a complete 2xx response, 1 for any other complete response (body still saved, redirects not followed), and 2 for anything else: invalid URL, unknown host, refused connection, timeout or incomplete body. If the server sends nothing for 15 seconds we give up.
+\item After the response is complete, the connection is closed as in T9.
+\end{itemize}
+
+\subsection{Results}
+Figure~\ref{fig:r4client} shows our client downloading an HTML page and a 500 KB binary file
+from \texttt{python3 -m http.server} on the server VM. Both exit with code 0, and the md5sums
+are identical to curl's downloads of the same URLs and to the originals on the server
+(Figure~\ref{fig:r4server}). Python's server answers with \texttt{HTTP/1.0}, which a server
+may do. The line starting with \texttt{DROP} in the middle is printed by \texttt{iptables}
+in the launcher; we fixed this afterwards (Section~\ref{sec:problems}).
+
+\shot{r4_client.png}{Our client downloading an HTML page and a 500 KB binary from \texttt{python3 -m http.server}, with exit codes and md5sums compared with curl (R4).}{fig:r4client}
+\shot{r4_server_md5.png}{md5sums of the original files on the server (R4).}{fig:r4server}
+
+%==============================================================================
+\section{Part D: HTTP Server (R5)}
+%==============================================================================
+\subsection{Design}
+\begin{itemize}
+\item The server runs in a loop and serves one connection at a time. Each connection gets a new \texttt{TcpConnection} object, so nothing is left over from a previous client. Errors and exceptions only end that connection, never the server.
+\item It reads the request head until the empty line. If the head is not complete within 10 seconds, or the client closes or resets the connection, it closes without a response.
+\item The response is chosen by checking Table 4 of the assignment in order: 400 if the request line is not exactly \texttt{METHOD SP TARGET SP HTTP/x.y} or the target does not start with \texttt{/}; 501 if the method is not GET or HEAD; 403 if a path segment is \texttt{..}; 404 if the file does not exist; otherwise 200.
+\item The query string is removed and the path is appended to DOCROOT. A path ending in \texttt{/} or naming a directory maps to \texttt{index.html} inside it.
+\item Every response is HTTP/1.1 with \texttt{Content-Type}, \texttt{Content-Length} and \texttt{Connection: close}. Content-Type comes from the file extension (case-insensitive) as in Table 5. Error responses carry a small HTML page. A HEAD response has the same headers as GET and no body.
+\end{itemize}
+
+\subsection{Results}
+Figure~\ref{fig:r5server} shows our server running on port 8080 and the md5sum of the
+original file. In Figure~\ref{fig:r5client}, curl, wget and our client download the same
+file from our server; all three exit with code 0 and all three md5sums equal the original.
+Our server's log (Figure~\ref{fig:r5log}) has one line per download. The client ports show
+which client made each request: 34562 and 34572 are curl and wget (from Linux's own port
+range), and 62460 is our client (61000 to 65535, T13).
+
+\shot{r5_server_md5.png}{Our server running, and the md5sum of the original file (R5).}{fig:r5server}
+\shot{r5_client.png}{curl, wget and our client downloading the same file from our server; all md5sums match (R5).}{fig:r5client}
+\shot[0.55\textwidth]{r5_server_log.png}{Our server's log line for each of the three downloads (R5).}{fig:r5log}
+
+%==============================================================================
+\section{Part E: Client-Server Capture (R6)}
+%==============================================================================
+\subsection{One complete connection}
+Figure~\ref{fig:r6dump} is a \texttt{tcpdump -nn} capture on the client of our client
+downloading \texttt{index.html} from our server, and Figure~\ref{fig:r6log} is our client's
+packet log of the same connection. We captured with \texttt{-i any} because the client sends
+through LAN A (\texttt{enp1s0}, Out) and receives through Link D (\texttt{enp2s0}, In),
+following the routes of Part A.
+
+\shot{r6_tcpdump.png}{\texttt{tcpdump -nn} capture of one complete connection of our client to our server (R6).}{fig:r6dump}
+\shot{r6_client_log.png}{Our client's packet log for the same connection (R6).}{fig:r6log}
+
+\begin{enumerate}
+\item \textbf{SYN} from port 61194 with ISN 1513674160 and MSS 1460.
+\item \textbf{SYN-ACK} from our server with its own ISN 4292400203, ack 1513674161 (the SYN uses one sequence number) and MSS 1460.
+\item \textbf{ACK} completing the handshake. It has no MSS option.
+\item \textbf{GET request}, 110 bytes, flags PSH and ACK. The server acknowledges it (ack 111 in tcpdump's relative numbers).
+\item \textbf{Response}, 158 bytes: a 106-byte header and the 52-byte \texttt{index.html}. The client acknowledges it.
+\item \textbf{FIN from the client.} The client knows from \texttt{Content-Length} that the body is complete, so it closes first.
+\item \textbf{FIN from the server}, then the client's ACK of it (ack 160) and the server's ACK of the client's FIN (ack 112). Each FIN uses one sequence number.
+\end{enumerate}
+tcpdump shows sequence numbers relative to the ISN after the handshake (``seq 1:111''),
+while our log prints the raw 32-bit values as the assignment requires; ``1'' in tcpdump is
+ISN + 1 = 1513674161 in the log. Received packets have TTL 63, since they crossed only r2.
+
+\subsection{Retransmission, out-of-order buffering and congestion control}\label{sec:loss}
+To show loss handling on the VMs we added 3\% loss and 5 ms delay on r2's Link D interface
+with \texttt{tc qdisc add dev enp3s0 root netem delay 5ms loss 3\%} and downloaded the 500 KB
+file from our server with our client (exit code 0, correct md5). Below are both logs around
+the first lost segment (fields shortened; the line numbers are from each log).
+
+\begin{lstlisting}[caption={Server (sender) log around a lost segment.}]
+42 SEND seq=780713477 len=1460        <- this segment is lost
+...
+57 RECV ack=780713477                 new ACK: everything before the lost segment
+58 SEND seq=780730997 len=1460
+59 SEND seq=780732457 len=1460
+60 RECV ack=780713477                 duplicate ACK 1
+61 SEND seq=780733917 len=1460        Limited Transmit: one new segment
+62 RECV ack=780713477                 duplicate ACK 2
+63 SEND seq=780735377 len=1460        Limited Transmit: one new segment
+64 RECV ack=780713477                 duplicate ACK 3
+65 SEND seq=780713477 len=1460        fast retransmit of the lost segment
+\end{lstlisting}
+
+\begin{lstlisting}[caption={Client (receiver) log for the same loss.}]
+34 SEND ack=780713477                 everything up to the hole received
+35 RECV seq=780714937 len=2920        after the hole: kept in the buffer
+36 SEND ack=780713477                 duplicate ACKs (one per segment)
+37 SEND ack=780713477
+...                                   (more data after the hole, more duplicate ACKs)
+60 RECV seq=780713477 len=1460        the retransmission fills the hole
+61 SEND ack=780736837                 ACK jumps over all buffered data (23360 bytes)
+\end{lstlisting}
+
+The receiver keeps the segments after the hole instead of dropping them, and keeps sending
+the same cumulative ACK. The third duplicate ACK makes the sender retransmit the lost
+segment without waiting for the timer, and the next ACK covers all the buffered data at once,
+so nothing else is resent. The sender also halves ssthresh and enters fast recovery, as
+described in Section~\ref{sec:cc}.
+
+Some received packets are larger than 1460 bytes (2920 here). The receiving kernel joins
+consecutive segments with GRO before our raw socket sees them, so one received packet can
+stand for several segments. For such a packet we send one duplicate ACK per original segment,
+which is what the sender would have received without GRO (Section~\ref{sec:problems}).
+
+\textbf{Effect of Limited Transmit.} Our first version did not have it. Under loss, our
+sender was much slower than Linux. Counting events showed that most losses were repaired by
+the 200 ms timeout instead of fast retransmit: with 5\% loss the window is only about 5
+segments, so after a loss there are often not enough later segments to produce 3 duplicate
+ACKs. In our test setup (Section~\ref{sec:testing}) with 5\% loss, Limited Transmit reduced the
+number of timeouts in a 5 MB transfer from 102 to 30, and fast retransmits went from 79 to 137. Table~\ref{tab:loss} shows the times on the VMs with
+5\% loss, 5 ms delay and 25\% reordering on both routers.
+
+\begin{table}[H]\centering
+\begin{tabularx}{\textwidth}{Xcc}
+\toprule
+5 MB download & without Limited Transmit & with Limited Transmit \\
+\midrule
+our client from our server & 31.5 s & 17.3 s \\
+curl from our server & 43.2 s & 29.7 s \\
+our client from Python's server (Linux sends) & 19.2 s & 20.3 s \\
+\bottomrule
+\end{tabularx}
+\caption{Transfer times on the VMs under 5\% loss and 25\% reordering. All files were correct.}
+\label{tab:loss}
+\end{table}
+
+\subsection{Sharing a bottleneck with Linux TCP}\label{sec:fair}
+To check T14 we limited r2's Link D interface to 10 Mbit/s with 10 ms delay and a 30-packet
+queue (\texttt{netem delay 10ms rate 10mbit limit 30}). Every packet from the server to the
+client passes through it. ``Ours'' is our client downloading from our server, so our
+congestion control decides the rate. ``curl'' is curl downloading from
+\texttt{python3 -m http.server}, which uses Linux TCP (CUBIC). Each run lasted 20 seconds. We
+report Jain's fairness index, $J = (\sum x_i)^2 / (n \sum x_i^2)$, which is 1 when all flows
+get the same rate \cite{jainindex}.
+
+\begin{table}[H]\centering
+\begin{tabular}{llcc}
+\toprule
+Setup & Flows & Throughput (Mbit/s) & $J$ \\
+\midrule
+VMs, run 1 & ours / curl & 3.77 / 5.70 & 0.960 \\
+VMs, run 2 & ours / curl & 4.23 / 5.26 & 0.988 \\
+VMs, run 3 & ours / curl & 4.10 / 5.39 & 0.982 \\
+Test setup, alone & ours, then curl & 9.38, then 9.54 & - \\
+Test setup & ours / curl & 5.15 / 4.42 & 0.994 \\
+Test setup & ours, ours / curl, curl & 2.26, 2.81 / 2.02, 2.47 & 0.985 \\
+\bottomrule
+\end{tabular}
+\caption{Throughput of our TCP and Linux TCP sharing a 10 Mbit/s bottleneck. ``Test setup'' is the same topology built with network namespaces on our laptop (Section~\ref{sec:testing}).}
+\label{tab:fair}
+\end{table}
+
+Alone, our flow uses almost all of the link, so it grows while there is spare capacity.
+Together, the flows get close to equal shares, also with two flows of each kind. On the VMs
+our share is a little lower than Linux's. Likely reasons are that each VM has one CPU, our TCP
+runs in user space and writes every packet to its log, and CUBIC is slightly more aggressive
+than Reno.
+
+We kept the queue at 30 packets on purpose. Our receiver always advertises a 65535-byte
+window (T11, no window scaling), so our flow can never have more than 64 KB in flight. If the
+bottleneck queue held much more than that, our flow would be limited by its window before
+seeing any loss, while Linux could keep growing. The test would then measure the window
+limit, not congestion control.
+
+%==============================================================================
+\section{Testing}\label{sec:testing}
+%==============================================================================
+We tested in two places.
+\begin{enumerate}
+\item \textbf{Test setup on our laptop.} The same four-machine topology built with Linux network namespaces and virtual Ethernet pairs, configured by our real netcfg scripts. An automatic script checks 86 cases. We ran it many times and once with the code built with AddressSanitizer and UndefinedBehaviorSanitizer. Loss and reordering were added with \texttt{tc netem}.
+\item \textbf{The four VMs.} A script with 54 checks, run on the client VM, plus the loss and fairness runs of Sections~\ref{sec:loss} and~\ref{sec:fair}.
+\end{enumerate}
+
+\begin{table}[H]\centering
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+Part & Main checks (all passed) \\
+\midrule
+A & every machine reaches every address; route lookups; both traceroutes; ping fails if either loose rp\_filter setting or the /32 route is removed \\
+B & log format of every line; IP id never 0; MSS only in SYN and SYN-ACK; no segment over 1460 bytes; window 65535; client ports in range; random ISNs; SYN retried every 1 s for 8 s; refused connection detected at once \\
+C & HTML and binary files (md5); body to stdout; host names; chunked bodies with extensions and trailers; bodies ending at close; mixed-case headers; 100 Continue; exact request line and headers; exit codes for 404, redirect, truncated body, bad URL, unknown host, refused port \\
+D & every Table 4 rule and their order; all Content-Types; directory index; query string; empty file; HEAD; two clients at once; client aborting mid-transfer; idle client closed after 10 s \\
+E, loss & our client with our server; downloads under loss and reordering (md5); fairness (Section~\ref{sec:fair}) \\
+\bottomrule
+\end{tabularx}
+\caption{What the tests cover.}
+\end{table}
+
+%==============================================================================
+\section{Problems Faced}\label{sec:problems}
+%==============================================================================
+\textbf{1. Unfinished checksums with virtio network cards.} Our first VMs used virtio cards
+and our client always timed out. tcpdump showed that every SYN-ACK from the server had a wrong
+TCP checksum (\texttt{cksum 0x1846 (incorrect)}). With virtio, the sending kernel leaves the
+checksum to be finished by the ``hardware'', which never happens between VMs; 0x1846 is
+exactly the pseudo-header part of the sum. Our TCP correctly dropped these packets (T4). After
+switching to emulated e1000 cards, which compute real checksums like VirtualBox's cards, it
+worked.
+
+\textbf{2. GRO.} The receiving kernel can merge consecutive TCP segments into one large packet
+(generic receive offload) before our raw socket gets it. It checks the checksum of every
+original segment, but leaves only the pseudo-header sum in the merged packet. At first we
+dropped these packets and downloads stalled. We now accept a packet with a wrong checksum
+only if its data is larger than 1460 bytes, so it cannot be a single segment from the wire,
+and its checksum field is exactly the pseudo-header sum. All normal-sized packets must still
+have a correct checksum. In one 5 MB download on the VMs our client received over 300
+such packets. Because one merged packet stands for several segments, we send one duplicate
+ACK per original segment when it does not advance the next expected byte.
+
+\textbf{3. iptables output mixed into the body.} On Ubuntu 22.04, \texttt{iptables -C} (used
+by the launcher to check whether the RST rule exists) prints the rule to stdout. This is the
+\texttt{DROP} line in Figure~\ref{fig:r4client}. Without \texttt{-o}, our client writes the
+body to stdout, so this line would have been mixed into the body. The launchers now discard
+all iptables output, and we checked on the VMs that the body on stdout has the correct md5.
+
+\textbf{4. Slow recovery under loss.} Described in Section~\ref{sec:loss}; fixed with
+Limited Transmit.
+
+\textbf{5. Empty copies of packets from r2.} In the client's log under loss we saw some
+packets twice with the same IP id, first with no data. tcpdump showed the same. r2 merges
+the server's segments with GRO and the emulated e1000 card splits them again (TCP
+segmentation offload) when forwarding, and it sometimes sends the header once on its own.
+With TSO turned off on r2's Link D interface these packets disappeared (42 in one download
+with TSO on, 0 with it off). They carry no data and acknowledge nothing new, so our TCP
+ignores them.
+
+%==============================================================================
+\section{Conclusion}
+%==============================================================================
+We configured a four-machine network with static routes where traffic from the client to the
+server goes through r1 and r2, and traffic back goes directly from r2 to the client over Link
+D, with strict reverse path filtering everywhere except the two interfaces that need loose
+mode. On top of raw IPv4 sockets we built a TCP that sets up and closes connections, recovers
+from loss and reordering, and uses Reno congestion control with NewReno and Limited Transmit.
+Our HTTP client downloads correctly from a standard server, curl and wget download correctly
+from our HTTP server, and our client and server work together; every md5sum matched, also
+under 5\% packet loss. When sharing a bottleneck with Linux TCP, our flows got roughly equal
+shares (Jain's index 0.96 to 0.99).
+
+The main limits of our implementation are the fixed 64 KB receive window (no window scaling),
+no SACK, and a server that handles one connection at a time. These were not required for this
+assignment.
+
+%==============================================================================
+% References (IEEE style)
+%==============================================================================
+\renewcommand{\bibname}{References}
+\clearpage\phantomsection
+\addcontentsline{toc}{section}{References}
+\begin{thebibliography}{99}
+\bibitem{rfc791} J. Postel, ``Internet Protocol,'' RFC 791, Sep. 1981.
+\bibitem{rfc9293} W. Eddy, Ed., ``Transmission Control Protocol (TCP),'' RFC 9293, Aug. 2022.
+\bibitem{rfc1071} R. Braden, D. Borman, and C. Partridge, ``Computing the Internet Checksum,'' RFC 1071, Sep. 1988.
+\bibitem{rfc6298} V. Paxson, M. Allman, J. Chu, and M. Sargent, ``Computing TCP's Retransmission Timer,'' RFC 6298, Jun. 2011.
+\bibitem{rfc5681} M. Allman, V. Paxson, and E. Blanton, ``TCP Congestion Control,'' RFC 5681, Sep. 2009.
+\bibitem{rfc6582} T. Henderson, S. Floyd, A. Gurtov, and Y. Nishida, ``The NewReno Modification to TCP's Fast Recovery Algorithm,'' RFC 6582, Apr. 2012.
+\bibitem{rfc3042} M. Allman, H. Balakrishnan, and S. Floyd, ``Enhancing TCP's Loss Recovery Using Limited Transmit,'' RFC 3042, Jan. 2001.
+\bibitem{rfc9112} R. Fielding, M. Nottingham, and J. Reschke, Eds., ``HTTP/1.1,'' RFC 9112, Jun. 2022.
+\bibitem{chiujain} D.-M. Chiu and R. Jain, ``Analysis of the Increase and Decrease Algorithms for Congestion Avoidance in Computer Networks,'' \emph{Computer Networks and ISDN Systems}, vol. 17, no. 1, pp. 1-14, 1989.
+\bibitem{jainindex} R. Jain, D.-M. Chiu, and W. Hawe, ``A Quantitative Measure of Fairness and Discrimination for Resource Allocation in Shared Computer Systems,'' DEC Research Report TR-301, 1984.
+\bibitem{kurose} J. F. Kurose and K. W. Ross, \emph{Computer Networking: A Top-Down Approach}, 8th ed. Pearson, 2021.
+\bibitem{ipsysctl} The Linux Kernel Documentation, ``IP Sysctl.'' [Online]. Available: \url{https://docs.kernel.org/networking/ip-sysctl.html}
+\bibitem{raw7} Linux man-pages project, ``raw(7): Linux IPv4 raw sockets.'' [Online]. Available: \url{https://man7.org/linux/man-pages/man7/raw.7.html}
+\end{thebibliography}
+
+%==============================================================================
+\appendix
+\setcounter{section}{0}
+\renewcommand\thesection{\Alph{section}}
+\section{Configuration Scripts on the VMs}
+%==============================================================================
+These screenshots show each VM before configuration (interfaces down, MAC addresses used to
+match Table~\ref{tab:nics}), the script being run, and the result.
+
+\shot[0.85\textwidth]{setup_client_netcfg.png}{Client: \texttt{client.sh enp1s0 enp2s0}.}{fig:setupc}
+\shot[0.85\textwidth]{setup_r1_netcfg.png}{r1: \texttt{r1.sh enp1s0 enp2s0}.}{fig:setupr1}
+\shot[0.85\textwidth]{setup_r2_netcfg.png}{r2: \texttt{r2.sh enp1s0 enp2s0 enp3s0}.}{fig:setupr2}
+\shot[0.85\textwidth]{setup_server_netcfg.png}{Server: \texttt{server.sh enp1s0}.}{fig:setups}
+
+\end{document}

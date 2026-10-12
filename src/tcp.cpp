@@ -377,7 +377,16 @@ void TcpConnection::try_send() {
     }
     uint64_t size = snd_buf_.size();
     while (true) {
-        uint64_t wnd = std::min<uint64_t>(cwnd_, peer_wnd_);
+        // Limited Transmit (RFC 3042, recommended by RFC 5681 3.2): each of the
+        // first two duplicate ACKs means a segment has left the network, so one
+        // extra *new* segment may be sent for each, without growing cwnd. In a
+        // small window this produces the 3 duplicate ACKs that fast retransmit
+        // needs; otherwise the loss would wait for the (much slower) timeout.
+        uint64_t extra = 0;
+        if (!in_recovery_ && dupacks_ > 0 && dupacks_ < 3 && snd_nxt_ == snd_max_) {
+            extra = uint64_t(dupacks_) * mss_;
+        }
+        uint64_t wnd = std::min<uint64_t>(cwnd_ + extra, peer_wnd_);
         if (snd_una_ == snd_max_) {
             last_progress_ = Clock::now();  // starting a new flight: restart the 10 s clock
         }

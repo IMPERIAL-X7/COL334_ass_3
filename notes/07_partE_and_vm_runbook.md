@@ -29,6 +29,23 @@ in the network: a **simultaneous close** (FIN_WAIT_1 → CLOSING → done on bot
 Each FIN uses one sequence number, which is why the ACKs are +1 (…644 → …645 and
 …496 → …497).
 
+### Observation on the real VMs: virtio checksum offload
+The first run on the KVM VMs, with **virtio** network cards, failed with
+`error: connection timed out` (exit 2). tcpdump on the client showed:
+```
+enp1s0 Out  10.10.1.10.63766 > 10.10.3.10.8000: Flags [S],  cksum 0xda4c (correct)   ← our SYN
+enp2s0 In   10.10.3.10.8000 > 10.10.1.10.63766: Flags [S.], cksum 0x1846 (incorrect -> 0x4597)
+... the same pair every second, 8 times, then our client gives up
+```
+**Reasoning:** the routing was right: the SYN left on LAN A, the SYN-ACK came back on
+Link D with TTL 63 (Part A's asymmetric path). Our SYN's checksum was correct. But with
+virtio cards, the server's kernel left the TCP checksum unfinished (0x1846 is just the
+pseudo-header sum), expecting "hardware" to complete it, which never happens between VMs.
+Our TCP correctly dropped the packets (T4) and retried the SYN every second for 8 s (T7).
+After switching the cards to the emulated Intel **e1000** (like VirtualBox's), which
+computes real checksums, the same download gave `HTTP/1.0 200 OK`, exit 0.
+The same thing happened earlier with veth pairs in the laptop test (`04_partB_tcp.md` O2).
+
 ---
 
 ## 2. Runbook: doing it all on the four VMs

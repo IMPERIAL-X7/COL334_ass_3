@@ -4,6 +4,10 @@
 # to their internal networks, in this order (Table 1 of the assignment):
 #   client: lanA, linkD     r1: lanA, lanB     r2: lanB, lanC, linkD     server: lanC
 # Run on the host after the base VM is shut down.
+# NIC model e1000 (emulated Intel card, like VirtualBox's) and NOT virtio:
+# with virtio, Linux leaves TCP checksums unfinished between VMs (checksum
+# offload), and our TCP correctly drops such packets (T4). e1000 computes
+# real checksums.
 set -e
 IMG=/var/lib/libvirt/images
 make_vm() {  # make_vm NAME MEMORY_MB NETWORK...
@@ -11,7 +15,7 @@ make_vm() {  # make_vm NAME MEMORY_MB NETWORK...
     shift 2
     local nets=()
     for n in "$@"; do
-        nets+=(--network "network=$n,model=virtio")
+        nets+=(--network "network=$n,model=e1000")
     done
     sudo qemu-img create -f qcow2 -F qcow2 -b "$IMG/col334-base.qcow2" "$IMG/col334-$name.qcow2"
     virt-install --connect qemu:///system --name "col334-$name" --memory "$mem" --vcpus 1 \

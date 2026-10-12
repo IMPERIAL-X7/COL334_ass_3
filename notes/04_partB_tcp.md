@@ -193,6 +193,12 @@ most 2 s**. TIME_WAIT (a 1–4 minute wait after closing) isn't required.
   can't tell which copy the ACK is for.
 - **Fast retransmit:** 3 duplicate ACKs mean a segment was almost surely lost (not just
   delayed), so resend it **immediately** without waiting for the timer.
+- **Limited Transmit (RFC 3042; RFC 5681 §3.2 says senders SHOULD use it):** fast retransmit
+  needs 3 duplicate ACKs, and each duplicate ACK needs a segment *after* the lost one to arrive.
+  With a small window (e.g. 3 segments in flight) there aren't enough, so the loss would wait
+  for the timeout. Each of the first two duplicate ACKs means one segment has *left* the
+  network, so the sender may send one **new** segment for each, without growing cwnd. Those
+  produce the missing duplicate ACKs.
 - **Give up** if nothing new is acknowledged for 10 s (T10).
 
 ### 2.10 Congestion control (T14): Reno
@@ -266,6 +272,8 @@ then:   Established --our FIN--> FinWait1 --ack--> FinWait2 --peer FIN--> Done
 - `handle_ack`: a new cumulative ACK moves `snd_una_`, takes an RTT sample if the timed
   segment is covered (Karn), restarts or stops the timer, and grows `cwnd`. A duplicate ACK
   (same number, no data, same window, data outstanding, per RFC 5681) is counted.
+- Limited Transmit: in `try_send`, after the 1st/2nd duplicate ACK the window is
+  `cwnd + dupacks × MSS` (new data only, never in recovery). `cwnd` itself doesn't change.
 - `on_timer` (RTO): ssthresh = flight/2, cwnd = 1 MSS, RTO doubled (max 1 s), and
   `snd_nxt_ = snd_una_`: resend from the first unacknowledged byte ("go back"). Segments the
   receiver already buffered just produce a big cumulative ACK, and `snd_nxt_` jumps ahead.
@@ -479,6 +487,43 @@ alone 9.39 / 9.54; together 4.50 vs 5.07 (Jain 0.996); four flows 2.41 / 2.17 / 
   packets (≈ 44 KB) plus the ≈12 KB in flight on the wire, both flows are limited by
   losses, i.e. by congestion control. Mention this limitation in the report.
 - Several flows of each kind (test 3) still split the link about equally, as T14 asks.
+- After adding Limited Transmit (O9) the laptop numbers stayed fair: 5.15 vs 4.42 (Jain
+  0.994); four flows 2.26 / 2.81 / 2.02 / 2.47 (Jain 0.985).
+- **On the real VMs** (same 10 Mbit/s, 10 ms, 30-packet bottleneck on r2's Link D, one of
+  ours vs one curl, 20 s, three runs): ours 3.77 / 4.23 / 4.10 vs curl 5.70 / 5.26 / 5.39 Mbit/s,
+  Jain 0.960 / 0.988 / 0.982. Roughly equal, with ours a little lower. Likely reasons: the VMs
+  have a single CPU, and our TCP runs in user space and writes every packet to its log with a
+  flush. The competing Linux sender uses CUBIC, which is slightly more aggressive than Reno.
+
+### O9. Too many timeouts under loss, and Limited Transmit (found by testing on the real VMs)
+Under 5% loss + 25% reordering, a 5 MB download where **our** TCP sends was much slower than
+when Linux sends (VMs: 31.5 s and 43.2 s vs 19.2 s). An instrumented build (counters in
+`on_timer` / `on_dup_ack`, not kept in the code), 5% loss only, our client ← our server:
+```
+before:  102 timeouts, 79 fast retransmits     (40.1 s)
+         most timeouts with only 2-6 segments in flight and 0-2 duplicate ACKs
+after:    30 timeouts, 137 fast retransmits    (19.2 s)    ← with Limited Transmit
+```
+**Reasoning:** with 5% loss, Reno's window stays small (≈ √(1.5/p) ≈ 5 segments on
+average), so after a loss there are often fewer than 3 later segments to generate the 3
+duplicate ACKs, and the 200 ms timer has to fire. On a ~10 ms path that leaves the link idle
+for 20 RTTs each time. Limited Transmit sends one new segment per early duplicate ACK, which
+brings in the missing duplicates. The remaining timeouts mostly have **zero** duplicate ACKs
+(every later segment, or all their ACKs, was lost too), which only the timer can repair.
+Linux without SACK (we don't negotiate SACK) is in the same position.
+
+Times for 5 MB where our TCP sends (laptop topology; netem on both routers):
+| Condition | our client ← our server | curl ← our server |
+|---|---|---|
+| clean | 1.0 s | 1.0 s |
+| 5% loss | 43.1 → **19.5 s** | 64.8 → **27.0 s** |
+| 25% reordering | 3.1 → 3.6 s | 4.3 → 3.9 s |
+| loss + reordering | 28.1 → **14.0 s** | 54.8 → **27.5 s** |
+
+and on the **real VMs** (loss + reordering): our client ← our server 31.5 → **17.3 s**,
+curl ← our server 43.2 → **29.7 s** (Linux sending to our client: 19.2 / 20.3 s).
+All transfers were byte-for-byte correct before and after. This was a speed problem, not
+a correctness problem. All 86 laptop checks and the fairness test still pass.
 
 ---
 
@@ -494,7 +539,7 @@ alone 9.39 / 9.54; together 4.50 vs 5.07 (Jain 0.996); four flows 2.41 / 2.17 / 
 | T7 SYN/SYN-ACK every 1 s, ≥ 6 s | `on_timer` (`kHandshakeRetry`, `kHandshakeGiveUp`) | O4 |
 | T8 abort on RST | `process_packet` | O4 |
 | T9 ACK peer FIN; retransmit FIN; ≤ 2 s | `handle_data`, `close` | O1 |
-| T10 window = min(cwnd, rwnd); cumulative ACKs; RTO ≤ 1 s; give up after 10 s | `try_send`, `handle_ack`, `on_timer`, `update_rtt` | O6 |
+| T10 window = min(cwnd, rwnd); cumulative ACKs; RTO ≤ 1 s; give up after 10 s | `try_send`, `handle_ack`, `on_timer`, `update_rtt` | O6, O9 |
 | T11 in-order exactly once; ACK every segment; window 65535 | `handle_data` | O5, O6, md5 checks |
 | T12 keep out-of-order segments | `out_of_order_` | O6 |
 | T13 client port 61000–65535; server -p | `connect`, `accept` | O5 |
@@ -508,6 +553,10 @@ alone 9.39 / 9.54; together 4.50 vs 5.07 (Jain 0.996); four flows 2.41 / 2.17 / 
 - *How do you detect a lost packet?* Timer (RTO) or 3 duplicate ACKs.
 - *Why 3 duplicate ACKs, not 1?* Reordering also causes 1–2 duplicates. 3 is the standard
   threshold that separates "reordered" from "lost".
+- *What is Limited Transmit and why did you add it?* O9: in small windows a loss can't
+  produce 3 duplicate ACKs, so it waits for the timeout. Sending one new segment per early
+  duplicate ACK fixes that. It doesn't increase cwnd, so it isn't more aggressive (fairness
+  unchanged). It halved transfer times under 5% loss.
 - *Why halve cwnd on loss but add only 1 MSS per RTT?* AIMD: it's what makes flows converge
   to a fair share and keeps the network stable.
 - *Flow control vs congestion control?* rwnd protects the receiver, cwnd protects the network.

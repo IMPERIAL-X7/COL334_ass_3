@@ -1,1 +1,8 @@
 bin/
+notes/
+report/*.aux
+report/*.log
+report/*.toc
+report/*.out
+report/main.pdf
+A3_*.zip

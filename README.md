@@ -1,10 +1,10 @@
-# COL334 Assignment 3 — Routing, TCP over Raw Sockets, HTTP
+# COL334 Assignment 3: Routing, TCP over Raw Sockets, HTTP
 
 ## Team
 | Name | Entry number |
 |---|---|
-| TODO | TODO |
-| TODO | TODO |
+| Tejasvi Shrivastava | 2024CS10582 |
+| Yashvardhan Singh Chaudhary | 2024CS10300 |
 
 ## Language and toolchain
 - **C++17**, standard library and POSIX system calls only (no external libraries).
@@ -31,7 +31,7 @@ Our TCP runs in user space over a raw socket, so the kernel's own TCP stack has 
 for our connections. It would answer the peer's SYN-ACK (client side) or SYN (server side)
 with a RST. Before `exec`-ing the program, each launcher therefore adds an `iptables` rule
 (once; it checks with `-C` first) that drops RST segments sent **from our ports only**:
-client source ports 61000–65535, server source port = `-p` (default 8080). Running
+client source ports 61000-65535, server source port = `-p` (default 8080). Running
 other programs is allowed only in the launchers (§6.3), so this is the only place we do it.
 
 ## Source layout

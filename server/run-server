@@ -3,7 +3,8 @@
 #
 # The kernel's TCP has no listening socket on our port, so it would answer
 # every incoming SYN with a RST. Drop RSTs leaving from our server port
-# (taken from -p, default 8080) so that only our own TCP replies.
+# (taken from -p, default 8080) so that only our own TCP replies. All
+# iptables output is discarded ("iptables -C" on Ubuntu 22.04 prints the rule).
 port=8080
 prev=
 for arg in "$@"; do
@@ -13,6 +14,6 @@ for arg in "$@"; do
     prev="$arg"
 done
 RULE="OUTPUT -p tcp --sport $port --tcp-flags RST RST -j DROP"
-iptables -C $RULE 2>/dev/null || iptables -I $RULE 2>/dev/null
+iptables -C $RULE >/dev/null 2>&1 || iptables -I $RULE >/dev/null 2>&1
 
 exec "$(dirname "$0")/../bin/http_server" "$@"

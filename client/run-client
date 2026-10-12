@@ -6,8 +6,10 @@
 # for it and answers with a RST, which would kill the connection. This rule
 # drops RSTs leaving from our client port range (61000-65535, T13). "-C"
 # checks if the rule already exists, so repeated runs don't add duplicates.
+# All iptables output is discarded: on Ubuntu 22.04 "iptables -C" prints the
+# rule to stdout, which would get mixed into the HTTP body when there is no -o.
 # (Running programs is only allowed here in the launcher, §6.3.)
 RULE="OUTPUT -p tcp --sport 61000:65535 --tcp-flags RST RST -j DROP"
-iptables -C $RULE 2>/dev/null || iptables -I $RULE 2>/dev/null
+iptables -C $RULE >/dev/null 2>&1 || iptables -I $RULE >/dev/null 2>&1
 
 exec "$(dirname "$0")/../bin/http_client" "$@"

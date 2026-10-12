@@ -156,9 +156,15 @@ At the end it prints each VM's network cards, for example:
 ```
 == col334-client
  Interface   Type      Source   Model    MAC
- vnet3       network   lanA     virtio   52:54:00:aa:bb:01
- vnet4       network   linkD    virtio   52:54:00:aa:bb:02
+ vnet3       network   lanA     e1000    52:54:00:aa:bb:01
+ vnet4       network   linkD    e1000    52:54:00:aa:bb:02
 ```
+**Why e1000 and not virtio** (the faster "paravirtual" card): with virtio, the kernel on
+one VM leaves the TCP checksum unfinished (`cksum 0x1846 (incorrect …)` in tcpdump),
+expecting the other side to trust it. Our TCP must drop packets with wrong checksums (T4),
+so connections time out. That really happened on the first try. The emulated Intel e1000,
+like VirtualBox's card, computes real checksums.
+
 **Keep this output.** You'll use the MAC addresses to work out which interface inside the
 VM is which network. Also take a **screenshot for report R1**, either of this output or of
 `virt-manager` (open the VM → light-bulb "Show virtual hardware details" → each NIC shows
@@ -213,7 +219,7 @@ server$ cd ~/COL334_ass_3 && sudo ./netcfg/server.sh enp1s0                 # IF
 Checks and screenshots (type `clear` first so each screenshot shows the command):
 ```
 each VM$  ip -br addr ; ip route                                    # R1
-each VM$  sysctl -a 2>/dev/null | grep -E '(all|enp).*rp_filter'    # R3
+each VM$  sysctl -a 2>/dev/null | grep '\.rp_filter'                # R3
 client$   ping -c 2 10.10.3.10 ; ping -c 2 10.10.4.1                # quick reachability
 client$   traceroute -n 10.10.3.10      # R2: expect 10.10.1.1, 10.10.4.1, 10.10.3.10
 server$   traceroute -n 10.10.1.10      # R2: expect 10.10.3.1, 10.10.1.10
