@@ -129,6 +129,7 @@ private:
     int dupacks_ = 0;
     bool in_recovery_ = false;
     uint64_t recover_ = 0;  // snd_max_ when fast recovery started
+    uint64_t bytes_acked_ = 0;  // byte counting in congestion avoidance (RFC 3465)
 
     // Retransmission timer and RTT estimation.
     bool timer_on_ = false;

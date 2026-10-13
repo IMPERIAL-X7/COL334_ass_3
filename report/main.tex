@@ -99,7 +99,7 @@ and builds with g++ 11 on Ubuntu 22.04. The Part A scripts are bash scripts that
 File & Purpose \\
 \midrule
 \texttt{netcfg/*.sh} & Part A configuration, one script per machine \\
-\texttt{client/run-client}, \texttt{server/run-server} & launchers (iptables rule, then \texttt{exec}) \\
+\texttt{client/run-client}, \texttt{server/run-server} & launchers (\texttt{exec} the program) \\
 \texttt{src/checksum.*} & Internet checksum and TCP pseudo-header \\
 \texttt{src/packet.*} & building and parsing IPv4/TCP packets, packet log \\
 \texttt{src/raw\_socket.*} & raw socket with \texttt{IP\_HDRINCL} \\
@@ -244,7 +244,7 @@ ICMP message.
 From the client to the server (Figure~\ref{fig:trc}):
 \begin{enumerate}
 \item \textbf{10.10.1.1 (r1).} The probe goes to r1 first because of the client's route to LAN C. r1 sends its reply back to the client through LAN A, so it uses its LAN A address.
-\item \textbf{10.10.4.1 (r2).} The probe entered r2 through LAN B (10.10.2.2), but r2 shows up with its Link D address. By default Linux uses the address of the interface the ICMP message is sent out of, not the one the probe came in on (\texttt{icmp\_errors\_use\_inbound\_ifaddr} = 0 \cite{ipsysctl}). r2's route to the client is the /32 route over Link D, so the reply leaves through Link D with source 10.10.4.1.
+\item \textbf{10.10.4.1 (r2).} The probe entered r2 through LAN B (10.10.2.2), but r2 shows up with its Link D address. By default Linux uses the address of the interface the ICMP message is sent out of, not the one the probe came in on (\texttt{icmp\_errors\_use\_inbound\_ifaddr} = 0). r2's route to the client is the /32 route over Link D, so the reply leaves through Link D with source 10.10.4.1.
 \item \textbf{10.10.3.10 (server).} The destination itself answers.
 \end{enumerate}
 
@@ -269,7 +269,7 @@ With reverse path filtering, Linux checks every arriving packet: if it would sen
 the packet's source through a different interface than the one the packet came in on, the
 packet may be spoofed. In strict mode (1) such packets are dropped. In loose mode (2) a packet
 is only dropped if its source is not reachable at all. The value used for an interface is
-the maximum of \texttt{conf.all.rp\_filter} and the interface's own value \cite{ipsysctl}, so
+the maximum of \texttt{conf.all.rp\_filter} and the interface's own value, so
 with \texttt{all} = 1 we can make a single interface loose by setting it to 2.
 
 Because the two directions use different paths, two interfaces receive valid packets on the
@@ -312,7 +312,7 @@ and handle the timer if it expired.
 
 \subsection{Raw sockets and kernel RSTs}\label{sec:rst}
 We open \texttt{socket(AF\_INET, SOCK\_RAW, IPPROTO\_TCP)} and set \texttt{IP\_HDRINCL}, so
-we give the kernel complete IPv4 packets including our own IP header \cite{raw7}. The same
+we give the kernel complete IPv4 packets including our own IP header. The same
 socket receives a copy of every TCP packet arriving at the machine, and we keep only those of
 our connection. To pick the client's source address we connect a UDP socket to the server
 and read its local address. This sends nothing and only asks the routing table (on the client
@@ -320,15 +320,16 @@ it gives 10.10.1.10).
 
 The kernel's own TCP does not know about our connections. When the server's SYN-ACK
 arrives at the client, the kernel finds no socket for that port and replies with a RST, which
-would close the connection. The same happens on the server for every SYN. So the launchers
-add an \texttt{iptables} rule that drops RST packets sent from our ports only: 61000 to 65535
-on the client and the \texttt{-p} port on the server. Running other programs is allowed only
-in the launchers, so this is the only place we do it.
+would close the connection. The same happens on the server for every SYN. As clarified on
+Piazza, these RSTs are dropped by an \texttt{iptables} rule that is set up
+outside our code: the grader installs it (client ports 61000 to 65535, server ports 8080 to
+8083), and on our VMs we added the same rule by hand. Our programs and launchers never run
+\texttt{iptables}.
 
 \subsection{Building and parsing packets}
 We fill every header field ourselves, writing multi-byte fields in network byte order:
 \begin{itemize}
-\item \textbf{IPv4} \cite{rfc791}\textbf{:} version 4, header length 20 bytes, total length, an identification
+\item \textbf{IPv4:} version 4, header length 20 bytes, total length, an identification
 counter that starts at a random non-zero value and skips 0 (T1), the Don't Fragment flag,
 TTL 64, protocol 6, source and destination address, and the header checksum.
 \item \textbf{TCP:} ports, sequence and acknowledgement numbers, header length, flags, window
@@ -336,8 +337,8 @@ TTL 64, protocol 6, source and destination address, and the header checksum.
 other segment has options (T3). We send at most min(1460, peer's MSS) bytes of data per segment.
 \end{itemize}
 Both checksums are the Internet checksum: the one's complement of the one's complement sum
-of 16-bit words \cite{rfc1071}. The TCP checksum also covers a pseudo-header with the
-source and destination addresses, the protocol and the TCP length \cite{rfc9293}.
+of 16-bit words (RFC 1071). The TCP checksum also covers a pseudo-header with the
+source and destination addresses, the protocol and the TCP length (RFC 9293).
 
 For every received packet we check the IP version, lengths and protocol, drop fragments, and
 verify both checksums (T4). A correct packet sums to 0xFFFF, so the computed checksum over
@@ -365,7 +366,7 @@ count bytes with 64-bit offsets starting at 0, so there is no wrap-around; only 
 values on the wire wrap, and we convert with a signed 32-bit difference. The amount of
 unacknowledged data is never more than min(cwnd, peer's window). ACKs are cumulative.
 
-The retransmission timeout (RTO) follows RFC 6298 \cite{rfc6298}: we keep a smoothed RTT
+The retransmission timeout (RTO) follows RFC 6298: we keep a smoothed RTT
 and its variance, RTO = SRTT + 4 $\times$ RTTVAR, limited to between 200 ms and 1 s. We
 measure only segments that were not retransmitted (Karn's rule). On a timeout we double the
 RTO (up to 1 s) and resend from the oldest unacknowledged byte. If nothing new is acknowledged
@@ -379,19 +380,39 @@ data segment, including duplicate and out-of-order ones, so the sender gets the 
 ACKs it needs to detect a loss.
 
 \subsection{Congestion control}\label{sec:cc}
-We implemented Reno \cite{rfc5681} with two standard additions:
-\begin{itemize}
-\item \textbf{Slow start:} start with 3 segments; every ACK adds one segment (the window doubles each RTT).
-\item \textbf{Congestion avoidance} (once cwnd $\geq$ ssthresh): add about one segment per RTT.
-\item \textbf{Fast retransmit and fast recovery:} after 3 duplicate ACKs, set ssthresh to half the data in flight, resend the missing segment at once, and continue with cwnd = ssthresh + 3 segments.
-\item \textbf{Timeout:} ssthresh = half the data in flight, cwnd = 1 segment, back to slow start.
-\item \textbf{NewReno partial ACKs} \cite{rfc6582}: if the ACK after a fast retransmit still does not cover all data sent before the loss, the next segment was lost too, and we resend it immediately instead of waiting for a timeout.
-\item \textbf{Limited Transmit} \cite{rfc3042}: on the first and second duplicate ACK we may send one new segment each, without increasing cwnd. Section~\ref{sec:loss} shows why we added this.
-\end{itemize}
+We implemented Reno (RFC 5681) with NewReno partial ACKs (RFC 6582), Limited Transmit
+(RFC 3042) and byte counting (RFC 3465). All values are in bytes; MSS is 1460.
+Table~\ref{tab:cc} lists exactly what our sender does on each event.
+
+\begin{table}[H]\centering\small
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+Event & Action \\
+\midrule
+Connection start & cwnd = 3 MSS (initial window of RFC 5681 for MSS 1460), ssthresh very large \\
+New ACK, cwnd $<$ ssthresh (slow start) & cwnd += min(bytes newly acked, 2 MSS). Not capped at ssthresh. \\
+New ACK, cwnd $\geq$ ssthresh (congestion avoidance) & add the bytes newly acked to a counter; when the counter reaches cwnd, cwnd += MSS and the counter is reduced by cwnd (about +1 MSS per RTT) \\
+1st or 2nd duplicate ACK & Limited Transmit: send one new segment beyond cwnd for each; cwnd unchanged \\
+3rd duplicate ACK & ssthresh = max(data in flight / 2, 2 MSS); retransmit the first unacknowledged segment; cwnd = ssthresh + 3 MSS; remember the highest byte sent (``recover'') and enter fast recovery \\
+More duplicate ACKs in fast recovery & cwnd += MSS for each (one more segment has left the network) \\
+Partial ACK (below ``recover'') & retransmit the next unacknowledged segment at once; cwnd = cwnd $-$ bytes acked + MSS; stay in fast recovery \\
+Full ACK (reaches ``recover'') & cwnd = ssthresh; leave fast recovery \\
+Retransmission timeout & ssthresh = max(data in flight / 2, 2 MSS); cwnd = 1 MSS; RTO doubled (at most 1 s); resend from the oldest unacknowledged byte \\
+\bottomrule
+\end{tabularx}
+\caption{Our congestion control, event by event.}
+\label{tab:cc}
+\end{table}
+
+An ACK counts as a duplicate only if it carries no data, no SYN or FIN, has the same
+acknowledgement number and window as the previous one, and data is outstanding. ``Data in flight'' is the next byte to send minus the oldest unacknowledged
+byte. Byte counting makes the growth depend on how much data was acknowledged instead of how
+many ACKs arrived, so a receiver that acknowledges every second segment (as Linux does) does
+not halve our growth.
+
 This scheme increases additively and decreases multiplicatively (AIMD). When two flows share
 a bottleneck, both grow by the same amount per RTT, but on a loss both halve, so the
-difference between them halves each time. Over time their shares become equal
-\cite{chiujain, kurose}. Section~\ref{sec:fair} measures this.
+difference between them halves each time. Over time their shares become equal. Section~\ref{sec:fair} measures this.
 
 %==============================================================================
 \section{Part C: HTTP Client (R4)}
@@ -400,7 +421,7 @@ difference between them halves each time. Over time their shares become equal
 \begin{itemize}
 \item \textbf{URL:} must start with \texttt{http://}. The host part ends at the first \texttt{/}, \texttt{?} or \texttt{\#}. The port defaults to 80 and must be 1 to 65535, the path defaults to \texttt{/}, and the query string is kept. A \texttt{\#fragment} is not sent. Host names are resolved with \texttt{getaddrinfo}.
 \item \textbf{Request:} exactly one \texttt{GET} with the path as written, \texttt{HTTP/1.1}, the \texttt{Host} header exactly as written in the URL, and \texttt{Connection: close}. We do not send \texttt{Accept-Encoding}, so the server does not compress the body.
-\item \textbf{Response:} the status line is printed to stderr. Header names are compared in lower case. The body length is taken from \texttt{Transfer-Encoding: chunked} (sizes in hex, chunk extensions and trailers ignored), otherwise from \texttt{Content-Length}, otherwise the body ends when the server closes the connection \cite{rfc9112}. Interim 1xx responses are skipped, and 204 and 304 have no body.
+\item \textbf{Response:} the status line is printed to stderr. Header names are compared in lower case. The body length is taken from \texttt{Transfer-Encoding: chunked} (sizes in hex, chunk extensions and trailers ignored), otherwise from \texttt{Content-Length}, otherwise the body ends when the server closes the connection. Interim 1xx responses are skipped, and 204 and 304 have no body.
 \item \textbf{Output and exit code:} the body goes to the \texttt{-o} file or to stdout. Exit code 0 for a complete 2xx response, 1 for any other complete response (body still saved, redirects not followed), and 2 for anything else: invalid URL, unknown host, refused connection, timeout or incomplete body. If the server sends nothing for 15 seconds we give up.
 \item After the response is complete, the connection is closed as in T9.
 \end{itemize}
@@ -410,8 +431,8 @@ Figure~\ref{fig:r4client} shows our client downloading an HTML page and a 500 KB
 from \texttt{python3 -m http.server} on the server VM. Both exit with code 0, and the md5sums
 are identical to curl's downloads of the same URLs and to the originals on the server
 (Figure~\ref{fig:r4server}). Python's server answers with \texttt{HTTP/1.0}, which a server
-may do. The line starting with \texttt{DROP} in the middle is printed by \texttt{iptables}
-in the launcher; we fixed this afterwards (Section~\ref{sec:problems}).
+may do. The line starting with \texttt{DROP} in the middle was printed by \texttt{iptables} in an
+earlier version of our launcher; the launchers no longer run iptables (Section~\ref{sec:problems}).
 
 \shot{r4_client.png}{Our client downloading an HTML page and a 500 KB binary from \texttt{python3 -m http.server}, with exit codes and md5sums compared with curl (R4).}{fig:r4client}
 \shot{r4_server_md5.png}{md5sums of the original files on the server (R4).}{fig:r4server}
@@ -512,17 +533,19 @@ sender was much slower than Linux. Counting events showed that most losses were 
 the 200 ms timeout instead of fast retransmit: with 5\% loss the window is only about 5
 segments, so after a loss there are often not enough later segments to produce 3 duplicate
 ACKs. In our test setup (Section~\ref{sec:testing}) with 5\% loss, Limited Transmit reduced the
-number of timeouts in a 5 MB transfer from 102 to 30, and fast retransmits went from 79 to 137. Table~\ref{tab:loss} shows the times on the VMs with
-5\% loss, 5 ms delay and 25\% reordering on both routers.
+number of timeouts in a 5 MB transfer from 102 to 30, and fast retransmits went from 79 to 137.
+Later we added byte counting (Section~\ref{sec:fair}), which also helps here because the
+ACKs our sender gets often cover more than one segment. Table~\ref{tab:loss} shows the times
+on the VMs with 5\% loss, 5 ms delay and 25\% reordering on both routers.
 
 \begin{table}[H]\centering
-\begin{tabularx}{\textwidth}{Xcc}
+\begin{tabularx}{\textwidth}{Xccc}
 \toprule
-5 MB download & without Limited Transmit & with Limited Transmit \\
+5 MB download & first version & + Limited Transmit & final (+ byte counting) \\
 \midrule
-our client from our server & 31.5 s & 17.3 s \\
-curl from our server & 43.2 s & 29.7 s \\
-our client from Python's server (Linux sends) & 19.2 s & 20.3 s \\
+our client from our server & 31.5 s & 17.3 s & 8.2 s \\
+curl from our server & 43.2 s & 29.7 s & 14.4 s \\
+our client from Python's server (Linux sends) & 19.2 s & 20.3 s & 14.1 s \\
 \bottomrule
 \end{tabularx}
 \caption{Transfer times on the VMs under 5\% loss and 25\% reordering. All files were correct.}
@@ -530,49 +553,91 @@ our client from Python's server (Linux sends) & 19.2 s & 20.3 s \\
 \end{table}
 
 \subsection{Sharing a bottleneck with Linux TCP}\label{sec:fair}
-To check T14 we limited r2's Link D interface to 10 Mbit/s with 10 ms delay and a 30-packet
-queue (\texttt{netem delay 10ms rate 10mbit limit 30}). Every packet from the server to the
-client passes through it. ``Ours'' is our client downloading from our server, so our
-congestion control decides the rate. ``curl'' is curl downloading from
-\texttt{python3 -m http.server}, which uses Linux TCP (CUBIC). Each run lasted 20 seconds. We
-report Jain's fairness index, $J = (\sum x_i)^2 / (n \sum x_i^2)$, which is 1 when all flows
-get the same rate \cite{jainindex}.
+We used the grader's conditions as described on Piazza: on r2's Link D interface
+(r2 to client) a 10 Mbit/s limit with 10 ms delay and a 30-packet queue
+(\texttt{netem delay 10ms rate 10mbit limit 30}), and 10 ms delay on r1 to r2. ``Ours'' is our
+client downloading from our server, so our congestion control decides the rate. ``curl'' is
+curl downloading from \texttt{python3 -m http.server}, which uses Linux TCP (CUBIC). For
+several flows of each kind we run one instance of our server per flow on consecutive ports
+(8080, 8081, \dots), as the grader does. Each run lasts 20 seconds. We report the rates and
+Jain's fairness index, $J = (\sum x_i)^2 / (n \sum x_i^2)$, which is 1 when all flows get the
+same rate. According to the TAs, about 10\% deviation from an equal split is
+fine.
 
-\begin{table}[H]\centering
-\begin{tabular}{llcc}
+\begin{table}[H]\centering\small
+\begin{tabularx}{\textwidth}{Xlc}
 \toprule
-Setup & Flows & Throughput (Mbit/s) & $J$ \\
+Run & Throughput (Mbit/s): ours / curl & $J$ \\
 \midrule
-VMs, run 1 & ours / curl & 3.77 / 5.70 & 0.960 \\
-VMs, run 2 & ours / curl & 4.23 / 5.26 & 0.988 \\
-VMs, run 3 & ours / curl & 4.10 / 5.39 & 0.982 \\
-Test setup, alone & ours, then curl & 9.38, then 9.54 & - \\
-Test setup & ours / curl & 5.15 / 4.42 & 0.994 \\
-Test setup & ours, ours / curl, curl & 2.26, 2.81 / 2.02, 2.47 & 0.985 \\
+alone (one after the other) & 9.18 / 9.52 & - \\
+1 vs 1, run 1 & 4.72 / 4.85 & 1.000 \\
+1 vs 1, run 2 & 4.74 / 4.83 & 1.000 \\
+2 vs 2, run 1 & 3.39, 2.35 / 2.05, 1.77 & 0.938 \\
+2 vs 2, run 2 & 2.88, 2.75 / 2.43, 1.49 & 0.951 \\
 \bottomrule
-\end{tabular}
-\caption{Throughput of our TCP and Linux TCP sharing a 10 Mbit/s bottleneck. ``Test setup'' is the same topology built with network namespaces on our laptop (Section~\ref{sec:testing}).}
+\end{tabularx}
+\caption{Grader's bottleneck in our test setup (offloads off, as in the grader).}
 \label{tab:fair}
 \end{table}
 
-Alone, our flow uses almost all of the link, so it grows while there is spare capacity.
-Together, the flows get close to equal shares, also with two flows of each kind. On the VMs
-our share is a little lower than Linux's. Likely reasons are that each VM has one CPU, our TCP
-runs in user space and writes every packet to its log, and CUBIC is slightly more aggressive
-than Reno.
+\textbf{One flow of each kind.} Our flow uses almost the whole link when alone, so it grows
+while there is spare capacity, and against one Linux flow the split is within 3\% of equal.
 
-We kept the queue at 30 packets on purpose. Our receiver always advertises a 65535-byte
-window (T11, no window scaling), so our flow can never have more than 64 KB in flight. If the
-bottleneck queue held much more than that, our flow would be limited by its window before
-seeing any loss, while Linux could keep growing. The test would then measure the window
-limit, not congestion control.
+\textbf{Two flows of each kind.} Here our flows together get about 60\% of the link. To find
+out why, we ran the experiments in Table~\ref{tab:fairexp}:
+\begin{table}[H]\centering\small
+\begin{tabularx}{\textwidth}{Xlc}
+\toprule
+Experiment (same bottleneck) & Throughput (Mbit/s) & $J$ \\
+\midrule
+4 of ours against each other & 2.39, 2.47, 2.18, 2.26 & 0.998 \\
+4 Linux flows against each other (two runs) & 2.16, 1.47, 2.67, 3.20 / 2.14, 2.33, 2.10, 2.93 & 0.933 / 0.981 \\
+2 ours vs 2 curl, Linux sender set to Reno & 2.93, 2.57 / 2.03, 2.03 & 0.975 \\
+2 ours vs 2 curl, curl's receiver ACKs every segment (two runs) & 2.29, 2.27 / 2.40, 2.57 & 0.998 \\
+ & 2.31, 2.25 / 2.68, 2.30 & 0.995 \\
+\bottomrule
+\end{tabularx}
+\caption{Experiments to explain the two-against-two result.}
+\label{tab:fairexp}
+\end{table}
+
+Our own flows share the link almost perfectly, while Linux flows vary a lot even among
+themselves. Switching the Linux sender from CUBIC to Reno does not remove the gap, so CUBIC is
+not the reason. The difference is in the receivers: T11 makes our client ACK every segment,
+while Linux delays ACKs and acknowledges every second segment, so the Linux sender sends
+segments in pairs. When the queue is full, these bursts are more likely to be dropped. We
+measured the loss rates in one run: 1.3\% and 1.8\% of our segments were retransmitted,
+against 1.8\% and 2.5\% for the Linux flows. Since a TCP flow's rate goes down roughly with the
+square root of its loss rate, this explains a gap of about 20\%. When we made
+curl's receiver also ACK every segment (the \texttt{quickack} route option), all four flows
+were within about 10\% of the equal share ($J$ = 0.998 and 0.995), with ours slightly below
+it. So our congestion control itself is fair.
+
+The same experiments showed that our sender grew too slowly when the receiver delays ACKs
+(curl downloading from our server), because Reno as we first wrote it increased cwnd per ACK.
+We changed it to count acknowledged bytes (RFC 3465, see Table~\ref{tab:cc}). With our own
+client, which ACKs every segment, this makes no difference.
+
+\textbf{On the VMs.} With NIC offloads turned off, as the grader does, the VMs give similar
+results: 1 vs 1 gave 5.24 / 4.33 in two runs ($J$ = 0.991), and 2 vs 2 gave
+2.83, 2.73 / 2.21, 1.82 ($J$ = 0.972). With the default offloads (GRO and TSO on the emulated
+e1000 cards) our flow got much less in 1 vs 1 (3.12 / 6.29, $J$ = 0.898), and in 2 vs 2 also
+less (2.03, 2.12 / 2.87, 2.47). Our test setup with GRO turned on stayed fair (5.13 / 4.44),
+so this comes from the emulated cards (see also Section~\ref{sec:problems}, item 5), which the
+grader does not use.
+
+Our receiver always advertises a 65535-byte window (T11, no window scaling), so one of our
+flows can never have more than 64 KB in flight. With the grader's settings the path itself
+holds only about 25 KB (10 Mbit/s $\times$ 20 ms), so a single flow of ours can still keep the
+link busy. With a much larger queue or delay, our flows would be limited by this window
+before any loss, while Linux could keep growing.
 
 %==============================================================================
 \section{Testing}\label{sec:testing}
 %==============================================================================
 We tested in two places.
 \begin{enumerate}
-\item \textbf{Test setup on our laptop.} The same four-machine topology built with Linux network namespaces and virtual Ethernet pairs, configured by our real netcfg scripts. An automatic script checks 86 cases. We ran it many times and once with the code built with AddressSanitizer and UndefinedBehaviorSanitizer. Loss and reordering were added with \texttt{tc netem}.
+\item \textbf{Test setup on our laptop.} The same four-machine topology built with Linux network namespaces and virtual Ethernet pairs, configured by our real netcfg scripts. Like the grader, it sets rp\_filter to 1 everywhere first, turns NIC offloads off and installs the RST rules. An automatic script checks 86 cases. We ran it many times, with GRO both off (as the grader) and on (as on our VMs), and once with the code built with AddressSanitizer and UndefinedBehaviorSanitizer. Loss and reordering were added with \texttt{tc netem}.
 \item \textbf{The four VMs.} A script with 54 checks, run on the client VM, plus the loss and fairness runs of Sections~\ref{sec:loss} and~\ref{sec:fair}.
 \end{enumerate}
 
@@ -612,14 +677,16 @@ have a correct checksum. In one 5 MB download on the VMs our client received ove
 such packets. Because one merged packet stands for several segments, we send one duplicate
 ACK per original segment when it does not advance the next expected byte.
 
-\textbf{3. iptables output mixed into the body.} On Ubuntu 22.04, \texttt{iptables -C} (used
-by the launcher to check whether the RST rule exists) prints the rule to stdout. This is the
-\texttt{DROP} line in Figure~\ref{fig:r4client}. Without \texttt{-o}, our client writes the
-body to stdout, so this line would have been mixed into the body. The launchers now discard
-all iptables output, and we checked on the VMs that the body on stdout has the correct md5.
+\textbf{3. The RST rule in the launchers.} Our first launchers added the iptables rule that
+drops the kernel's RSTs. On Ubuntu 22.04, \texttt{iptables -C} (used to check whether the rule
+already exists) printed the rule to stdout, which is the \texttt{DROP} line in
+Figure~\ref{fig:r4client}; without \texttt{-o} it would have been mixed into the body. Later
+the TAs clarified on Piazza that the grader installs this rule itself and that
+our code must never run iptables. The launchers now only start the program, and on the VMs we
+added the rule by hand. We checked on the VMs that the body written to stdout has the correct md5.
 
 \textbf{4. Slow recovery under loss.} Described in Section~\ref{sec:loss}; fixed with
-Limited Transmit.
+Limited Transmit and byte counting.
 
 \textbf{5. Empty copies of packets from r2.} In the client's log under loss we saw some
 packets twice with the same IP id, first with no data. tcpdump showed the same. r2 merges
@@ -636,37 +703,16 @@ We configured a four-machine network with static routes where traffic from the c
 server goes through r1 and r2, and traffic back goes directly from r2 to the client over Link
 D, with strict reverse path filtering everywhere except the two interfaces that need loose
 mode. On top of raw IPv4 sockets we built a TCP that sets up and closes connections, recovers
-from loss and reordering, and uses Reno congestion control with NewReno and Limited Transmit.
+from loss and reordering, and uses Reno congestion control with NewReno, Limited Transmit and byte counting.
 Our HTTP client downloads correctly from a standard server, curl and wget download correctly
 from our HTTP server, and our client and server work together; every md5sum matched, also
-under 5\% packet loss. When sharing a bottleneck with Linux TCP, our flows got roughly equal
-shares (Jain's index 0.96 to 0.99).
+under 5\% packet loss. Under the grader's bottleneck, one of our flows and one Linux flow
+share the link almost exactly equally; with two flows of each kind ours get somewhat more,
+which we traced to Linux's delayed ACKs and not to our congestion control.
 
 The main limits of our implementation are the fixed 64 KB receive window (no window scaling),
 no SACK, and a server that handles one connection at a time. These were not required for this
 assignment.
-
-%==============================================================================
-% References (IEEE style)
-%==============================================================================
-\renewcommand{\bibname}{References}
-\clearpage\phantomsection
-\addcontentsline{toc}{section}{References}
-\begin{thebibliography}{99}
-\bibitem{rfc791} J. Postel, ``Internet Protocol,'' RFC 791, Sep. 1981.
-\bibitem{rfc9293} W. Eddy, Ed., ``Transmission Control Protocol (TCP),'' RFC 9293, Aug. 2022.
-\bibitem{rfc1071} R. Braden, D. Borman, and C. Partridge, ``Computing the Internet Checksum,'' RFC 1071, Sep. 1988.
-\bibitem{rfc6298} V. Paxson, M. Allman, J. Chu, and M. Sargent, ``Computing TCP's Retransmission Timer,'' RFC 6298, Jun. 2011.
-\bibitem{rfc5681} M. Allman, V. Paxson, and E. Blanton, ``TCP Congestion Control,'' RFC 5681, Sep. 2009.
-\bibitem{rfc6582} T. Henderson, S. Floyd, A. Gurtov, and Y. Nishida, ``The NewReno Modification to TCP's Fast Recovery Algorithm,'' RFC 6582, Apr. 2012.
-\bibitem{rfc3042} M. Allman, H. Balakrishnan, and S. Floyd, ``Enhancing TCP's Loss Recovery Using Limited Transmit,'' RFC 3042, Jan. 2001.
-\bibitem{rfc9112} R. Fielding, M. Nottingham, and J. Reschke, Eds., ``HTTP/1.1,'' RFC 9112, Jun. 2022.
-\bibitem{chiujain} D.-M. Chiu and R. Jain, ``Analysis of the Increase and Decrease Algorithms for Congestion Avoidance in Computer Networks,'' \emph{Computer Networks and ISDN Systems}, vol. 17, no. 1, pp. 1-14, 1989.
-\bibitem{jainindex} R. Jain, D.-M. Chiu, and W. Hawe, ``A Quantitative Measure of Fairness and Discrimination for Resource Allocation in Shared Computer Systems,'' DEC Research Report TR-301, 1984.
-\bibitem{kurose} J. F. Kurose and K. W. Ross, \emph{Computer Networking: A Top-Down Approach}, 8th ed. Pearson, 2021.
-\bibitem{ipsysctl} The Linux Kernel Documentation, ``IP Sysctl.'' [Online]. Available: \url{https://docs.kernel.org/networking/ip-sysctl.html}
-\bibitem{raw7} Linux man-pages project, ``raw(7): Linux IPv4 raw sockets.'' [Online]. Available: \url{https://man7.org/linux/man-pages/man7/raw.7.html}
-\end{thebibliography}
 
 %==============================================================================
 \appendix

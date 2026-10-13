@@ -1,19 +1,5 @@
 #!/bin/sh
 # Launcher for our HTTP server (assignment §6.4).
-#
-# The kernel's TCP has no listening socket on our port, so it would answer
-# every incoming SYN with a RST. Drop RSTs leaving from our server port
-# (taken from -p, default 8080) so that only our own TCP replies. All
-# iptables output is discarded ("iptables -C" on Ubuntu 22.04 prints the rule).
-port=8080
-prev=
-for arg in "$@"; do
-    if [ "$prev" = "-p" ]; then
-        port="$arg"
-    fi
-    prev="$arg"
-done
-RULE="OUTPUT -p tcp --sport $port --tcp-flags RST RST -j DROP"
-iptables -C $RULE >/dev/null 2>&1 || iptables -I $RULE >/dev/null 2>&1
-
+# The iptables rule that drops the kernel's own RSTs for our ports is not set
+# here: the grader installs it, and on our VMs we add it by hand (Piazza).
 exec "$(dirname "$0")/../bin/http_server" "$@"

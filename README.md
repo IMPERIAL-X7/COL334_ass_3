@@ -26,13 +26,16 @@ sudo ./client/run-client URL [-o OUTFILE] [--log LOGFILE]
 sudo ./server/run-server [-p PORT] [-d DOCROOT] [--log LOGFILE]
 ```
 
-## Note on the launchers (kernel RSTs)
+## Kernel RSTs
 Our TCP runs in user space over a raw socket, so the kernel's own TCP stack has no socket
-for our connections. It would answer the peer's SYN-ACK (client side) or SYN (server side)
-with a RST. Before `exec`-ing the program, each launcher therefore adds an `iptables` rule
-(once; it checks with `-C` first) that drops RST segments sent **from our ports only**:
-client source ports 61000-65535, server source port = `-p` (default 8080). Running
-other programs is allowed only in the launchers (§6.3), so this is the only place we do it.
+for our connections and would answer the peer's SYN-ACK (client side) or SYN (server side)
+with a RST. As clarified on Piazza, the rule that drops these RSTs is set up outside our
+code: the grader installs it, and on our own VMs we added it by hand:
+```
+sudo iptables -I OUTPUT -p tcp --sport 61000:65535 --tcp-flags RST RST -j DROP   # client
+sudo iptables -I OUTPUT -p tcp --sport 8080:8083 --tcp-flags RST RST -j DROP     # server
+```
+The launchers only `exec` the programs; nothing in our code runs iptables.
 
 ## Source layout
 | File | Contents |
@@ -40,7 +43,7 @@ other programs is allowed only in the launchers (§6.3), so this is the only pla
 | `src/checksum.*` | Internet checksum, TCP pseudo-header |
 | `src/packet.*` | building/parsing IPv4 + TCP headers, MSS option, packet log (§2.6) |
 | `src/raw_socket.*` | raw socket with `IP_HDRINCL`; source-address lookup |
-| `src/tcp.*` | our TCP: handshake, teardown, reliable transfer, RTO (RFC 6298), Reno/NewReno congestion control |
+| `src/tcp.*` | our TCP: handshake, teardown, reliable transfer, RTO (RFC 6298), Reno congestion control with NewReno, Limited Transmit and byte counting |
 | `src/http_client.cpp` | HTTP/1.1 client (Part C) |
 | `src/http_server.cpp` | HTTP/1.1 file server (Part D) |
 | `src/http_util.hpp` | small string helpers |

@@ -272,6 +272,10 @@ then:   Established --our FIN--> FinWait1 --ack--> FinWait2 --peer FIN--> Done
 - `handle_ack`: a new cumulative ACK moves `snd_una_`, takes an RTT sample if the timed
   segment is covered (Karn), restarts or stops the timer, and grows `cwnd`. A duplicate ACK
   (same number, no data, same window, data outstanding, per RFC 5681) is counted.
+- Byte counting (RFC 3465), added after the Piazza fairness tests: slow start grows by
+  `min(bytes acked, 2 MSS)` per ACK; congestion avoidance adds acked bytes to `bytes_acked_`
+  and adds 1 MSS each time it reaches cwnd. So the growth no longer depends on how many ACKs
+  arrive (a Linux receiver ACKs only every second segment). See `09_report_evidence.md` §5.
 - Limited Transmit: in `try_send`, after the 1st/2nd duplicate ACK the window is
   `cwnd + dupacks × MSS` (new data only, never in recovery). `cwnd` itself doesn't change.
 - `on_timer` (RTO): ssthresh = flight/2, cwnd = 1 MSS, RTO doubled (max 1 s), and

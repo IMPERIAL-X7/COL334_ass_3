@@ -2,7 +2,8 @@
 # Congestion-control fairness test for T14 (NOT part of the submission).
 #
 # A 10 Mbit/s bottleneck (10 ms delay, 30-packet queue) is put on r2's
-# Link D interface, which every server->client packet crosses. Then:
+# Link D interface, which every server->client packet crosses, and 10 ms
+# delay on r1 -> r2 (the grader's setup, from Piazza). Then:
 #   1. our flow alone, then a curl flow alone (each should fill the link);
 #   2. 1 of ours + 1 curl at the same time (should share ~50/50);
 #   3. 2 of ours + 2 curl at the same time (should get ~25% each).
@@ -20,7 +21,10 @@ rm -rf "$W"; mkdir -p "$W/www" "$W/logs"
 setup_topology "$R/netcfg"
 head -c 80000000 /dev/zero > "$W/www/huge.bin"
 
+# The grader's conditions (Piazza): 10 Mbit/s, 10 ms, 30-packet queue on
+# Link D (r2 -> client), plus 10 ms delay on r1 -> r2.
 on r2 tc qdisc add dev r2-d root netem delay 10ms rate 10mbit limit 30
+on r1 tc qdisc add dev r1-b root netem delay 10ms
 on server python3 -m http.server 8000 --directory "$W/www" >/dev/null 2>&1 &
 # One of our servers per flow: a server handles one connection at a time and
 # keeps retrying a killed client for up to 10 s (T10), so never reuse one.

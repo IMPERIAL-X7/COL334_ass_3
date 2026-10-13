@@ -292,8 +292,15 @@ was already sent (a retransmission). `04_partB_tcp.md` O6 explains a real exampl
 ---
 
 ## After a reboot of the VMs
-The configuration doesn't survive a reboot (that's allowed). Just repeat 6.3 (check
-rp_filter) and Step 7.
+The configuration doesn't survive a reboot (that's allowed). Repeat 6.3 (check
+rp_filter) and Step 7, and add the RST rule again by hand. Since the Piazza clarification,
+our launchers no longer do this ("never call iptables from your code"; the grader installs
+the same rule itself):
+```
+client$ sudo iptables -I OUTPUT -p tcp --sport 61000:65535 --tcp-flags RST RST -j DROP
+server$ sudo iptables -I OUTPUT -p tcp --sport 8080:8083 --tcp-flags RST RST -j DROP
+```
+Without it our client times out right after the SYN-ACK (the kernel resets the connection).
 
 ## Updating the code inside the VMs later (only if the code changes)
 Only client and server need it (routers only use `netcfg/`). For one VM, e.g. client:

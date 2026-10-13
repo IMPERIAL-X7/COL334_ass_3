@@ -1,15 +1,5 @@
 #!/bin/sh
 # Launcher for our HTTP client (assignment §6.4).
-#
-# Our TCP runs in user space, so the kernel's own TCP does not know about our
-# connection. When the server's SYN-ACK arrives, the kernel finds no socket
-# for it and answers with a RST, which would kill the connection. This rule
-# drops RSTs leaving from our client port range (61000-65535, T13). "-C"
-# checks if the rule already exists, so repeated runs don't add duplicates.
-# All iptables output is discarded: on Ubuntu 22.04 "iptables -C" prints the
-# rule to stdout, which would get mixed into the HTTP body when there is no -o.
-# (Running programs is only allowed here in the launcher, §6.3.)
-RULE="OUTPUT -p tcp --sport 61000:65535 --tcp-flags RST RST -j DROP"
-iptables -C $RULE >/dev/null 2>&1 || iptables -I $RULE >/dev/null 2>&1
-
+# The iptables rule that drops the kernel's own RSTs for our ports is not set
+# here: the grader installs it, and on our VMs we add it by hand (Piazza).
 exec "$(dirname "$0")/../bin/http_client" "$@"

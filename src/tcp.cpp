@@ -484,10 +484,17 @@ void TcpConnection::on_new_ack(uint64_t acked, uint64_t ack_off) {
         return;
     }
     dupacks_ = 0;
+    // Byte counting (RFC 3465, allowed by RFC 5681 3.1): grow by the bytes
+    // acknowledged, not by the number of ACKs, so a receiver that ACKs every
+    // second segment (delayed ACKs, e.g. Linux under curl) doesn't halve our growth.
     if (cwnd_ < ssthresh_) {
-        cwnd_ += std::min<uint64_t>(acked, mss_);              // slow start: doubles per RTT
+        cwnd_ += std::min<uint64_t>(acked, 2 * uint64_t(mss_));  // slow start: doubles per RTT
     } else {
-        cwnd_ += std::max<uint64_t>(1, uint64_t(mss_) * mss_ / cwnd_);  // +1 MSS per RTT
+        bytes_acked_ += acked;                                   // congestion avoidance:
+        if (bytes_acked_ >= cwnd_) {                             // +1 MSS per window acked,
+            bytes_acked_ -= cwnd_;                               // i.e. +1 MSS per RTT
+            cwnd_ += mss_;
+        }
     }
 }
 
@@ -502,6 +509,7 @@ void TcpConnection::on_dup_ack() {
         ssthresh_ = std::max<uint64_t>(flight() / 2, 2 * uint64_t(mss_));
         recover_ = snd_max_;
         in_recovery_ = true;
+        bytes_acked_ = 0;
         send_segment(snd_una_, mss_, true);
         cwnd_ = ssthresh_ + 3 * uint64_t(mss_);
     }
@@ -543,6 +551,7 @@ void TcpConnection::on_timer() {
     dupacks_ = 0;
     in_recovery_ = false;
     recover_ = snd_max_;
+    bytes_acked_ = 0;
     timing_ = false;
     rto_ = std::min(rto_ * 2, duration_cast<Clock::duration>(duration<double>(kMaxRto)));
     snd_nxt_ = snd_una_;  // go back and resend from the first unacknowledged byte
